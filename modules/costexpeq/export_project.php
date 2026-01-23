@@ -55,6 +55,37 @@ $stmtCosts->bindParam(':project_id', $projectId, PDO::PARAM_INT);
 $stmtCosts->execute();
 $fixedCosts = $stmtCosts->fetchAll(PDO::FETCH_ASSOC);
 
+$view = $_GET['view'] ?? 'summary';
+$view = in_array($view, ['summary', 'detail'], true) ? $view : 'summary';
+
+$stmtIngredients = $db->prepare("
+    SELECT 
+        cpi.product_id,
+        ci.name AS ingredient_name,
+        cpi.quantity,
+        cpi.calculated_quantity,
+        cpi.unit_cost,
+        mu.symbol AS unit_symbol
+    FROM costexpeq_product_ingredients cpi
+    INNER JOIN costexpeq_products cp ON cpi.product_id = cp.id
+    INNER JOIN costexpeq_ingredients ci ON cpi.ingredient_id = ci.id
+    INNER JOIN measurement_units mu ON cpi.unit_id = mu.id
+    WHERE cp.project_id = :project_id
+    ORDER BY cp.id, cpi.id
+");
+$stmtIngredients->bindParam(':project_id', $projectId, PDO::PARAM_INT);
+$stmtIngredients->execute();
+$ingredientsRows = $stmtIngredients->fetchAll(PDO::FETCH_ASSOC);
+
+$ingredientsByProduct = [];
+foreach ($ingredientsRows as $row) {
+    $productId = $row['product_id'];
+    if (!isset($ingredientsByProduct[$productId])) {
+        $ingredientsByProduct[$productId] = [];
+    }
+    $ingredientsByProduct[$productId][] = $row;
+}
+
 function formatCurrency($value)
 {
     return '$' . number_format((float)$value, 2, '.', ',');
@@ -69,15 +100,21 @@ function getMonthlyEquivalentValue($amount, $periodicity)
 {
     $value = (float)$amount;
     $period = strtolower($periodicity ?? 'mensual');
-    
-    return match ($period) {
-        'bimensual'    => $value / 2,
-        'trimestral'   => $value / 3,
-        'cuatrimestral'=> $value / 4,
-        'semestral'    => $value / 6,
-        'anual'        => $value / 12,
-        default        => $value,
-    };
+
+    switch ($period) {
+        case 'bimensual':
+            return $value / 2;
+        case 'trimestral':
+            return $value / 3;
+        case 'cuatrimestral':
+            return $value / 4;
+        case 'semestral':
+            return $value / 6;
+        case 'anual':
+            return $value / 12;
+        default:
+            return $value;
+    }
 }
 
 $productsMetrics = [];
@@ -121,7 +158,22 @@ foreach ($productsMetrics as $index => $metric) {
     $totalRevenue += $peqRevenue;
 }
 
+$fixedCostsByCategory = [];
+foreach ($fixedCosts as $cost) {
+    $categoryName = $cost['category_name'] ?? 'Sin categoría';
+    $amount = $cost['amount'] ?? 0;
+    $periodicity = $cost['periodicity'] ?? 'mensual';
+    $monthlyEquivalent = getMonthlyEquivalentValue($amount, $periodicity);
+    if (!isset($fixedCostsByCategory[$categoryName])) {
+        $fixedCostsByCategory[$categoryName] = 0;
+    }
+    $fixedCostsByCategory[$categoryName] += $monthlyEquivalent;
+}
+
 $generatedAt = (new DateTime('now', new DateTimeZone('America/Mexico_City')))->format('d/m/Y H:i');
+$viewLabel = $view === 'detail' ? 'Detallado' : 'Resumen';
+$otherView = $view === 'detail' ? 'summary' : 'detail';
+$otherLabel = $view === 'detail' ? 'Resumen' : 'Detallado';
 ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -177,8 +229,14 @@ $generatedAt = (new DateTime('now', new DateTimeZone('America/Mexico_City')))->f
                 <button class="btn btn-outline-primary me-2" onclick="window.print()">
                     <i class="fas fa-print me-2"></i>Imprimir / Exportar PDF
                 </button>
-                <a href="javascript:history.back()" class="btn btn-secondary">
-                    <i class="fas fa-arrow-left me-2"></i>Volver
+                <a href="export_project_pdf.php?project_id=<?php echo $projectId; ?>&view=<?php echo $view; ?>" class="btn btn-primary me-2">
+                    <i class="fas fa-file-pdf me-2"></i>Exportar PDF <?php echo $viewLabel; ?>
+                </a>
+                <a href="export_project.php?project_id=<?php echo $projectId; ?>&view=<?php echo $otherView; ?>" class="btn btn-outline-secondary me-2">
+                    <i class="fas fa-exchange-alt me-2"></i>Ver <?php echo $otherLabel; ?>
+                </a>
+                <a href="#" class="btn btn-secondary" onclick="if (window.opener) { window.close(); } else { history.back(); } return false;">
+                    <i class="fas fa-times me-2"></i>Cerrar
                 </a>
             </div>
         </div>
@@ -211,6 +269,38 @@ $generatedAt = (new DateTime('now', new DateTimeZone('America/Mexico_City')))->f
                     <h3 class="mt-2 mb-0"><?php echo formatCurrency($totalRevenue); ?></h3>
                     <p class="text-muted mb-0">Ingresos estimados al punto de equilibrio</p>
                 </div>
+            </div>
+        </div>
+
+        <div class="row g-3 mb-4">
+            <div class="col-xl-6">
+                <div class="card report-card h-100">
+                    <div class="card-header bg-white border-0">
+                        <h5 class="mb-0"><i class="fas fa-chart-bar me-2 text-primary"></i>CMG ponderado por producto</h5>
+                    </div>
+                    <div class="card-body">
+                        <canvas id="cmgChart" height="240"></canvas>
+                    </div>
+                </div>
+            </div>
+            <div class="col-xl-6">
+                <div class="card report-card h-100">
+                    <div class="card-header bg-white border-0">
+                        <h5 class="mb-0"><i class="fas fa-chart-pie me-2 text-primary"></i>Distribución de ventas al PEQ</h5>
+                    </div>
+                    <div class="card-body">
+                        <canvas id="revenueChart" height="240"></canvas>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card report-card mb-4">
+            <div class="card-header bg-white border-0">
+                <h5 class="mb-0"><i class="fas fa-coins me-2 text-primary"></i>Costos fijos por categoría</h5>
+            </div>
+            <div class="card-body">
+                <canvas id="fixedCostsChart" height="220"></canvas>
             </div>
         </div>
         
@@ -261,6 +351,52 @@ $generatedAt = (new DateTime('now', new DateTimeZone('America/Mexico_City')))->f
                 </div>
             </div>
         </div>
+
+        <?php if ($view === 'detail'): ?>
+        <div class="card report-card mb-4">
+            <div class="card-header bg-white border-0">
+                <h5 class="mb-0"><i class="fas fa-list me-2 text-primary"></i>Insumos por producto</h5>
+            </div>
+            <div class="card-body">
+                <?php if (count($products) === 0): ?>
+                    <p class="text-muted mb-0">No hay productos registrados para este proyecto.</p>
+                <?php else: ?>
+                    <?php foreach ($products as $product): ?>
+                        <div class="mb-4">
+                            <h6 class="mb-2"><?php echo htmlspecialchars($product['name'] ?? 'Producto'); ?></h6>
+                            <?php $productIngredients = $ingredientsByProduct[$product['id']] ?? []; ?>
+                            <?php if (count($productIngredients) === 0): ?>
+                                <p class="text-muted mb-0">No hay insumos registrados para este producto.</p>
+                            <?php else: ?>
+                                <div class="table-responsive">
+                                    <table class="table table-sm align-middle mb-0">
+                                        <thead class="table-light">
+                                            <tr>
+                                                <th>Insumo</th>
+                                                <th class="text-end">Cantidad</th>
+                                                <th class="text-end">Unidad</th>
+                                                <th class="text-end">Costo</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            <?php foreach ($productIngredients as $ingredient): ?>
+                                                <tr>
+                                                    <td><?php echo htmlspecialchars($ingredient['ingredient_name'] ?? ''); ?></td>
+                                                    <td class="text-end"><?php echo formatNumber($ingredient['quantity'] ?? 0, 3); ?></td>
+                                                    <td class="text-end"><?php echo htmlspecialchars($ingredient['unit_symbol'] ?? ''); ?></td>
+                                                    <td class="text-end"><?php echo formatCurrency($ingredient['unit_cost'] ?? 0); ?></td>
+                                                </tr>
+                                            <?php endforeach; ?>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            <?php endif; ?>
+                        </div>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </div>
+        </div>
+        <?php endif; ?>
         
         <div class="card report-card mb-4">
             <div class="card-header bg-white border-0">
@@ -326,7 +462,73 @@ $generatedAt = (new DateTime('now', new DateTimeZone('America/Mexico_City')))->f
         <?php endif; ?>
     </div>
     
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
     <script src="https://kit.fontawesome.com/a2e0e9e6c1.js" crossorigin="anonymous"></script>
+    <script>
+        const chartLabels = <?php echo json_encode(array_map(fn($item) => $item['name'], $productsMetrics)); ?>;
+        const chartCmgWeighted = <?php echo json_encode(array_map(fn($item) => round($item['cmg_weighted'], 2), $productsMetrics)); ?>;
+        const chartRevenue = <?php echo json_encode(array_map(fn($item) => round($item['peq_revenue'], 2), $productsMetrics)); ?>;
+        const chartFixedLabels = <?php echo json_encode(array_keys($fixedCostsByCategory)); ?>;
+        const chartFixedValues = <?php echo json_encode(array_map(fn($value) => round($value, 2), array_values($fixedCostsByCategory))); ?>;
+
+        const cmgChartEl = document.getElementById('cmgChart');
+        if (cmgChartEl) {
+            new Chart(cmgChartEl, {
+                type: 'bar',
+                data: {
+                    labels: chartLabels,
+                    datasets: [{
+                        label: 'CMG ponderado',
+                        data: chartCmgWeighted,
+                        backgroundColor: 'rgba(59, 130, 246, 0.6)'
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    plugins: { legend: { display: false } },
+                    scales: { y: { beginAtZero: true } }
+                }
+            });
+        }
+
+        const revenueChartEl = document.getElementById('revenueChart');
+        if (revenueChartEl) {
+            new Chart(revenueChartEl, {
+                type: 'pie',
+                data: {
+                    labels: chartLabels,
+                    datasets: [{
+                        data: chartRevenue,
+                        backgroundColor: ['#10b981', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6']
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    plugins: { legend: { position: 'bottom' } }
+                }
+            });
+        }
+
+        const fixedChartEl = document.getElementById('fixedCostsChart');
+        if (fixedChartEl) {
+            new Chart(fixedChartEl, {
+                type: 'bar',
+                data: {
+                    labels: chartFixedLabels,
+                    datasets: [{
+                        label: 'Costo mensual',
+                        data: chartFixedValues,
+                        backgroundColor: 'rgba(16, 185, 129, 0.6)'
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    plugins: { legend: { display: false } },
+                    scales: { y: { beginAtZero: true } }
+                }
+            });
+        }
+    </script>
 </body>
 </html>
 

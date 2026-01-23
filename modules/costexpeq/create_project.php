@@ -478,8 +478,11 @@ if ($selected_company_id) {
                                 <button type="button" class="btn btn-outline-secondary" onclick="prevStep(4)">
                                     <i class="fas fa-arrow-left me-2"></i> Regresar a Costos
                                 </button>
-                                <button type="button" class="btn btn-outline-primary" id="btn-export-project" onclick="exportProjectReport()" disabled>
-                                    <i class="fas fa-file-export me-2"></i> Exportar Proyecto
+                                <button type="button" class="btn btn-outline-primary btn-export-project" id="btn-export-summary" onclick="exportProjectReport('summary')" disabled>
+                                    <i class="fas fa-file-export me-2"></i> Reporte Resumen
+                                </button>
+                                <button type="button" class="btn btn-outline-primary btn-export-project" id="btn-export-detail" onclick="exportProjectReport('detail')" disabled>
+                                    <i class="fas fa-file-export me-2"></i> Reporte Detallado
                                 </button>
                                 <button type="button" class="btn btn-success" id="btn-finalize-results" onclick="finishProject()" disabled>
                                     <i class="fas fa-check me-2"></i> Finalizar Proyecto
@@ -5582,13 +5585,17 @@ function loadResultsStep(syncFixedCosts = false) {
     const loadingState = document.getElementById('resultsLoading');
     const resultsContent = document.getElementById('resultsContent');
     const emptyState = document.getElementById('resultsEmpty');
-    const exportButton = document.getElementById('btn-export-project');
+    const exportButtons = document.querySelectorAll('.btn-export-project');
     const finalizeButton = document.getElementById('btn-finalize-results');
     
     destroyResultsCharts();
     resultsAvailable = false;
     
-    if (exportButton) exportButton.disabled = true;
+    if (exportButtons && exportButtons.length > 0) {
+        exportButtons.forEach(button => {
+            button.disabled = true;
+        });
+    }
     if (finalizeButton) finalizeButton.disabled = true;
     
     if (loadingState) loadingState.style.display = 'block';
@@ -5626,7 +5633,11 @@ function loadResultsStep(syncFixedCosts = false) {
                 renderPeqResults(results);
                 lastResultsData = results;
                 resultsAvailable = true;
-                if (exportButton) exportButton.disabled = false;
+                if (exportButtons && exportButtons.length > 0) {
+                    exportButtons.forEach(button => {
+                        button.disabled = false;
+                    });
+                }
                 if (finalizeButton) finalizeButton.disabled = false;
                 return null;
             }
@@ -5665,7 +5676,11 @@ function loadResultsStep(syncFixedCosts = false) {
             renderPeqResults(results);
             lastResultsData = results;
             resultsAvailable = true;
-            if (exportButton) exportButton.disabled = false;
+            if (exportButtons && exportButtons.length > 0) {
+                exportButtons.forEach(button => {
+                    button.disabled = false;
+                });
+            }
             if (finalizeButton) finalizeButton.disabled = false;
         })
         .catch(error => {
@@ -6039,12 +6054,13 @@ function destroyResultsCharts() {
     }
 }
 
-function exportProjectReport() {
+function exportProjectReport(view = 'summary') {
     if (!currentProjectId) {
         alert('Debes guardar el proyecto antes de exportarlo.');
         return;
     }
-    window.open(`export_project.php?project_id=${currentProjectId}`, '_blank');
+    const safeView = view === 'detail' ? 'detail' : 'summary';
+    window.open(`export_project.php?project_id=${currentProjectId}&view=${safeView}`, '_blank');
 }
 </script>
 
